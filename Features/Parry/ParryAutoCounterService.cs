@@ -41,6 +41,8 @@ internal static class ParryAutoCounterService
     private const float AutoCounterSuccessChance = 0.5f;
 
     private static string? _lastState;
+    private static HutongGames.PlayMaker.Fsm? _lastFsm;
+    private static bool _redirected;
 
     /// <summary>Whether the Parry Clash currently running should end in the counter (true) or whiff.</summary>
     private static bool _autoCounterHits = true;
@@ -65,6 +67,23 @@ internal static class ParryAutoCounterService
         // Remember how the running Parry Clash was entered (real hit vs. our auto counter). A fresh
         // stance must not inherit the previous clash's flag.
         var state = playMaker!.ActiveStateName;
+        var redirect = RandomCrestModPlugin.EnableParryAutoCounter && Gate.Spells;
+        if (!ReferenceEquals(fsm, _lastFsm))
+        {
+            _lastFsm = fsm;
+            _lastState = null;
+            _redirected = false;
+            _autoCounterHits = true;
+        }
+        if (_redirected == redirect && (!redirect || state == _lastState)) return;
+        if (!redirect)
+        {
+            SetRedirect(fsm, false, true);
+            _redirected = false;
+            _lastState = null;
+            _autoCounterHits = true;
+            return;
+        }
         if (state != _lastState)
         {
             // Clear the flag when a new stance begins and again when a clash ends, so it can never
@@ -91,7 +110,7 @@ internal static class ParryAutoCounterService
             _lastState = state;
         }
 
-        var redirect = RandomCrestModPlugin.EnableParryAutoCounter && CrestService.IsRandomCrestEquipped();
+        _redirected = redirect;
         SetRedirect(fsm, redirect, _autoCounterHits);
     }
 

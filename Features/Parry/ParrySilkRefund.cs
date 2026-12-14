@@ -22,6 +22,8 @@ internal static class ParrySilkRefund
     /// <summary>Silk the running Cross Stitch cast spent, or 0 when nothing is pending.</summary>
     private static int _pending;
 
+    internal static void Reset() => _pending = 0;
+
     /// <summary>
     /// Captures the silk a Cross Stitch cast just took. Called from the FSM's <c>TakeSilk</c> action
     /// while <c>Parry Start</c> is active.

@@ -4,6 +4,8 @@
   -->
   <Import Condition="Exists('SilksongPath.props')" Project="SilksongPath.props" />
   <PropertyGroup>
+    <GameManaged>$(SilksongFolder)/Hollow Knight Silksong_Data/Managed</GameManaged>
+    <UseInstalledGame Condition="'$(UseInstalledGame)' == '' And Exists('$(GameManaged)/Assembly-CSharp.dll')">true</UseInstalledGame>
     <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -39,6 +41,21 @@
     />
   </ItemGroup>
 
+  <!-- Local builds use the actual game API. The portable reference package is kept for CI.
+       Harmonize cannot inspect private methods on the non-publicized Steam assembly. -->
+  <PropertyGroup Condition="'$(UseInstalledGame)' == 'true'">
+    <DefineConstants>$(DefineConstants);INSTALLED_GAME</DefineConstants>
+    <NoWarn>$(NoWarn);HARMONIZE001</NoWarn>
+  </PropertyGroup>
+  <Target Name="UseInstalledGameApi" BeforeTargets="ResolveAssemblyReferences" Condition="'$(UseInstalledGame)' == 'true'">
+    <Error Condition="!Exists('$(GameManaged)/Assembly-CSharp.dll')" Text="Missing local game assembly in $(GameManaged)" />
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Assembly-CSharp'" />
+      <Reference Include="$(GameManaged)/Assembly-CSharp.dll" Private="false" />
+    </ItemGroup>
+    <Message Importance="High" Text="Building against $(GameManaged)/Assembly-CSharp.dll" />
+  </Target>
+
   <!-- Optional custom crest art. Drop these PNGs into Assets/ and they are embedded automatically. -->
   <ItemGroup Condition="Exists('Assets/crest_icon.png')">
     <EmbeddedResource Include="Assets/crest_icon.png" LogicalName="RandomCrestMod.crest_icon.png" />
@@ -71,7 +88,7 @@
   </ItemGroup>
 
   <!-- Local install: copy the DLL/PDB into the BepInEx plugins folder. -->
-  <Target Name="CopyToPlugins" AfterTargets="PostBuildEvent">
+  <Target Name="CopyToPlugins" AfterTargets="PostBuildEvent" Condition="'$(SkipInstall)' != 'true'">
     <ItemGroup>
       <Binaries Include="$(TargetPath)" />
       <Binaries Include="$(TargetDir)/$(TargetName).pdb" />

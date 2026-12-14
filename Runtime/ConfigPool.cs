@@ -100,18 +100,19 @@ internal static class ConfigPool
             return false;
         }
 
-        if (IsSprintOrDash(hero.cState))
+        if (hero.cState != null && IsSprintOrDash(hero.cState))
         {
             return true;
         }
 
-        var state = hero.sprintFSM != null ? hero.sprintFSM.ActiveStateName : null;
-        return !string.IsNullOrEmpty(state) && state != "Idle";
+        return SprintFsmBusy(hero);
     }
 
     internal static bool IsSprintOrDash(HeroControllerStates cs)
     {
         return cs.isSprinting
+            || Seafarer.Harpooning(cs)
+            || cs.mantling || cs.mantleRecovery || cs.wallScrambling
             || cs.dashing
             || cs.airDashing
             || cs.backDashing
@@ -142,7 +143,7 @@ internal static class ConfigPool
     /// <summary>The Sprint FSM's own state, read directly so it works even when the cState flags lag.</summary>
     internal static bool SprintFsmBusy(HeroController hero)
     {
-        var state = hero.sprintFSM != null ? hero.sprintFSM.ActiveStateName : null;
+        var state = hero.sprintFSM != null && hero.sprintFSM.isActiveAndEnabled ? hero.sprintFSM.ActiveStateName : null;
         return !string.IsNullOrEmpty(state) && state != "Idle";
     }
 
@@ -164,6 +165,8 @@ internal static class ConfigPool
         var configs = GetConfigs(hero);
         if (configs == null || configs.Length == 0)
         {
+            Pool.Clear();
+            _cachedConfigs = null;
             return Pool;
         }
 
@@ -185,9 +188,12 @@ internal static class ConfigPool
         }
         catch
         {
-            // Gameplay settings not ready yet; the pool is rebuilt on a later call.
+            _cachedConfigs = null;
+            return Pool;
         }
 
+        var seafarer = Seafarer.Base;
+        var addedSeafarer = false;
         foreach (var group in configs)
         {
             if (group == null || group.Config == null)
@@ -200,6 +206,12 @@ internal static class ConfigPool
                 continue;
             }
 
+            // Never double-weight Seafarer if a future build includes both versions.
+            if (seafarer != null && ReferenceEquals(group.Config, seafarer.HeroConfig))
+            {
+                if (addedSeafarer) continue;
+                addedSeafarer = true;
+            }
             Pool.Add(group);
         }
 

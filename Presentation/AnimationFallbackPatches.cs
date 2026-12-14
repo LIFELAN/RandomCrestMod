@@ -21,7 +21,7 @@ internal static class AnimationFallbackPatches
     [HarmonyPostfix]
     private static void GetClip_Postfix(string clipName, ref tk2dSpriteAnimationClip __result)
     {
-        if (__result != null)
+        if (__result != null || !Gate.Crest)
         {
             return;
         }
@@ -39,9 +39,11 @@ internal static class AnimationFallbackPatches
     /// </summary>
     [HarmonyPatch(typeof(Debug), nameof(Debug.LogError), new[] { typeof(object), typeof(UnityEngine.Object) })]
     [HarmonyPrefix]
-    private static bool Debug_LogError_Prefix(object message)
+    private static bool Debug_LogError_Prefix(object message, UnityEngine.Object context)
     {
-        return !(message is string text
-            && text.StartsWith("Could not resolve animation clip", StringComparison.Ordinal));
+        const string prefix = "Could not resolve animation clip: ";
+        return context is not HeroAnimationController || message is not string text
+            || !text.StartsWith(prefix, StringComparison.Ordinal) || !Gate.Crest
+            || RandomCrestAnimationLibrary.FindClip(text.Substring(prefix.Length)) == null;
     }
 }

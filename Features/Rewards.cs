@@ -63,7 +63,19 @@ internal static class RewardLedger
         }
 
         CollectableItemManager.AddItem(item, 1);
+#if INSTALLED_GAME
         CollectableUIMsg.Spawn(item);
+#else
+        // The second optional parameter changed type in 1.1. Resolve it on the running game.
+        var spawn = Array.Find(typeof(CollectableUIMsg).GetMethods(), method =>
+        {
+            var args = method.GetParameters();
+            return method.IsStatic && method.Name == nameof(CollectableUIMsg.Spawn)
+                && args.Length == 3 && args[0].ParameterType == typeof(ICollectableUIMsgItem)
+                && args[1].IsOptional && args[2].ParameterType == typeof(bool);
+        });
+        spawn?.Invoke(null, new object?[] { item, null, false });
+#endif
         return true;
     }
 

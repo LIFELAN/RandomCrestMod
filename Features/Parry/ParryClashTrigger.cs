@@ -1,4 +1,3 @@
-using GlobalEnums;
 using HarmonyLib;
 using HutongGames.PlayMaker;
 using UnityEngine;
@@ -29,7 +28,7 @@ internal static class ParryClashTrigger
     {
         // Both the PARRIED event prefix and the CheckParry / TakeDamage fallback can report the same
         // parry, so only the first report counts (and only it pays out the silk refund).
-        if (Attacked)
+        if (!Gate.Spells || Attacked)
         {
             return;
         }
@@ -95,8 +94,7 @@ internal static class ParryTriggerPatches
 
     [HarmonyPatch(
         typeof(HeroController),
-        nameof(HeroController.TakeDamage),
-        new[] { typeof(GameObject), typeof(CollisionSide), typeof(int), typeof(HazardType), typeof(DamagePropertyFlags) })]
+        nameof(HeroController.TakeDamage))]
     [HarmonyPrefix]
     private static void TakeDamage_Prefix(HeroController __instance, out bool __state)
     {
@@ -105,8 +103,7 @@ internal static class ParryTriggerPatches
 
     [HarmonyPatch(
         typeof(HeroController),
-        nameof(HeroController.TakeDamage),
-        new[] { typeof(GameObject), typeof(CollisionSide), typeof(int), typeof(HazardType), typeof(DamagePropertyFlags) })]
+        nameof(HeroController.TakeDamage))]
     [HarmonyPostfix]
     private static void TakeDamage_Postfix(HeroController __instance, bool __state)
     {

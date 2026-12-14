@@ -1,73 +1,31 @@
+using System.Collections.Generic;
+using System.Reflection.Emit;
 using HarmonyLib;
 
 namespace RandomCrestMod;
 
-/// <summary>
-/// The Reaper crest's bonus silk payout is gated on <c>PlayerData.CurrentCrestID == "Reaper"</c>
-/// inside <see cref="HealthManager.TakeDamage(HitInstance)"/> (a plain field, so the
-/// <see cref="ToolCrest.IsEquipped"/> spoof does not reach it). When a random bind put the hero
-/// into Reaper mode without the Reaper crest actually equipped, temporarily report the Reaper
-/// crest for the duration of the damage call so the bonus silk orbs spawn.
-/// </summary>
-[HarmonyPatch]
+/// <summary>Extend only the payout predicate. The game's following IsInReaperMode
+/// check still applies. Neither nested hits nor exceptions can change CurrentCrestID.</summary>
+[HarmonyPatch(typeof(HealthManager), "TakeDamage", new[] { typeof(HitInstance) })]
 internal static class ReaperPayoutPatch
 {
-    private static string? _savedCrestId;
-
-    [HarmonyPatch(typeof(HealthManager), "TakeDamage", new[] { typeof(HitInstance) })]
-    [HarmonyPrefix]
-    private static void TakeDamage_Prefix()
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
-        _savedCrestId = null;
-
-        try
+        var id = AccessTools.Field(typeof(PlayerData), nameof(PlayerData.CurrentCrestID));
+        var equals = AccessTools.Method(typeof(string), "op_Equality", new[] { typeof(string), typeof(string) });
+        var include = AccessTools.Method(typeof(Gate), nameof(Gate.AllowReaperPayout));
+        int step = 0, hits = 0;
+        foreach (var op in instructions)
         {
-            if (!RandomCrestModPlugin.EnableRandomBind)
+            yield return op;
+            if (step == 2 && op.Calls(equals))
             {
-                return;
+                hits++;
+                yield return new CodeInstruction(OpCodes.Call, include);
             }
-
-            var hero = HeroController.instance;
-            var pd = PlayerData.instance;
-            if (hero == null || pd == null)
-            {
-                return;
-            }
-
-            if (!hero.ReaperState.IsInReaperMode || pd.CurrentCrestID == "Reaper")
-            {
-                return;
-            }
-
-            _savedCrestId = pd.CurrentCrestID;
-            pd.CurrentCrestID = "Reaper";
+            step = op.LoadsField(id) ? 1 : step == 1 && op.opcode == OpCodes.Ldstr && Equals(op.operand, "Reaper") ? 2 : 0;
         }
-        catch
-        {
-            _savedCrestId = null;
-        }
-    }
-
-    [HarmonyPatch(typeof(HealthManager), "TakeDamage", new[] { typeof(HitInstance) })]
-    [HarmonyPostfix]
-    private static void TakeDamage_Postfix()
-    {
-        if (_savedCrestId == null)
-        {
-            return;
-        }
-
-        try
-        {
-            PlayerData.instance.CurrentCrestID = _savedCrestId;
-        }
-        catch
-        {
-            // ignored
-        }
-        finally
-        {
-            _savedCrestId = null;
-        }
+        if (hits != 1) RandomCrestModPlugin.LogError($"[Reaper] unexpected payout check count: {hits}");
     }
 }

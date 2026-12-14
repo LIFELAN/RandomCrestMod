@@ -5,6 +5,7 @@ using GlobalEnums;
 using HarmonyLib;
 using TeamCherry.Localization;
 using UnityEngine;
+using static RandomCrestMod.Core.CrestText;
 
 namespace RandomCrestMod;
 
@@ -18,10 +19,6 @@ internal static class CrestService
 {
     /// <summary>Asset name / PlayerData id of the mod crest.</summary>
     internal const string CrestName = "RandomCrest";
-
-    private const string Sheet = "Tools";
-    private const string NameKey = "CREST_RANDOMCREST_NAME";
-    private const string DescKey = "CREST_RANDOMCREST_DESC";
 
     // Slot layout: 1 Red (up) + 1 Skill + 2 Blue + 2 Yellow = 6 slots, all unlocked.
     //
@@ -45,7 +42,7 @@ internal static class CrestService
     };
 
     private static float _nextCreationAttempt;
-    private static LanguageCode _injectedLanguage = LanguageCode.N;
+
     private static FieldInfo? _slotsField;
     private static FieldInfo? _displayNameField;
     private static FieldInfo? _descriptionField;
@@ -54,6 +51,8 @@ internal static class CrestService
     private static FieldInfo? _glowField;
     private static FieldInfo? _isHiddenField;
     private static FieldInfo? _crestListField;
+    private static ToolCrest? _presentationCrest;
+    private static FieldInfo? _sheetsField;
 
     /// <summary>Optional custom crest icon supplied by the plugin (loaded from an embedded PNG).</summary>
     internal static Sprite? CustomIcon { get; set; }
@@ -114,10 +113,12 @@ internal static class CrestService
                 return;
             }
 
-            if (crestList.GetByName(CrestName) != null)
+            if (crestList.GetByName(CrestName) is { } existing)
             {
-                // The sheets are reloaded when the language changes; re-inject then.
-                EnsureLocalisationCurrent();
+                // The sheets are reloaded whenever the game re-loads the language table, so this has
+                // to verify the keys are still there instead of trusting a cached language code.
+                EnsureLocalisation();
+                EnsurePresentation(existing);
                 return;
             }
 
@@ -200,13 +201,23 @@ internal static class CrestService
 
     private static void ApplyLocalisation(ToolCrest crest)
     {
-        _injectedLanguage = LanguageCode.N;
-        EnsureLocalisationCurrent();
+        EnsureLocalisation();
+        EnsurePresentation(crest);
+    }
 
+    // Recheck the fields even when the same ScriptableObject survives a menu round trip.
+    private static void EnsurePresentation(ToolCrest crest)
+    {
         _displayNameField ??= AccessTools.Field(typeof(ToolCrest), "displayName");
         _descriptionField ??= AccessTools.Field(typeof(ToolCrest), "description");
-        _displayNameField?.SetValue(crest, new LocalisedString(Sheet, NameKey));
-        _descriptionField?.SetValue(crest, new LocalisedString(Sheet, DescKey));
+
+        var nameOk = _displayNameField?.GetValue(crest) is LocalisedString name
+            && name.Sheet == Sheet && name.Key == NameKey;
+        var descOk = _descriptionField?.GetValue(crest) is LocalisedString desc
+            && desc.Sheet == Sheet && desc.Key == DescKey;
+        if (!nameOk) _displayNameField?.SetValue(crest, new LocalisedString(Sheet, NameKey));
+        if (!descOk) _descriptionField?.SetValue(crest, new LocalisedString(Sheet, DescKey));
+        _presentationCrest = crest;
     }
 
     private static void ApplyVisuals(ToolCrest crest)
@@ -244,20 +255,24 @@ internal static class CrestService
         try
         {
             var pd = PlayerData.instance;
+            var data = pd.ToolEquips.GetData(CrestName);
             var slots = new List<ToolCrestsData.SlotData>();
             if (crest.Slots != null)
             {
                 foreach (var slot in crest.Slots)
                 {
+                    // Re-registering a crest must not clear this save's existing loadout.
+                    var previous = data.Slots != null && slots.Count < data.Slots.Count
+                        ? data.Slots[slots.Count].EquippedTool : string.Empty;
+                    var tool = string.IsNullOrEmpty(previous) ? null : ToolItemManager.GetToolByName(previous);
                     slots.Add(new ToolCrestsData.SlotData
                     {
                         IsUnlocked = !slot.IsLocked,
-                        EquippedTool = string.Empty,
+                        EquippedTool = tool != null && tool.Type != slot.Type ? string.Empty : previous ?? string.Empty,
                     });
                 }
             }
 
-            var data = pd.ToolEquips.GetData(CrestName);
             data.IsUnlocked = true;
             data.Slots = slots;
             pd.ToolEquips.SetData(CrestName, data);
@@ -268,21 +283,26 @@ internal static class CrestService
         }
     }
 
-    /// <summary>Injects the crest name / description for the currently active language.</summary>
-    private static void EnsureLocalisationCurrent()
+    // Language initialization can precede ToolItemManager. Never create assets or
+    // touch save data during DoSwitch, and never interrupt the game's UI refresh.
+    internal static void RefreshLocalisation()
+    {
+        try
+        {
+            EnsureLocalisation();
+            if (_presentationCrest != null) EnsurePresentation(_presentationCrest);
+        }
+        catch (Exception e)
+        {
+            RandomCrestModPlugin.LogError("[CrestService] Language refresh failed: " + e.Message);
+        }
+    }
+
+    private static void EnsureLocalisation()
     {
         var code = Language.CurrentLanguage();
-        if (code == _injectedLanguage)
-        {
-            return;
-        }
-
-        _injectedLanguage = code;
-        var chinese = IsChinese(code);
-        InjectLocalisation(NameKey, chinese ? "纷乱" : "Chaos");
-        InjectLocalisation(
-            DescKey,
-            chinese ? "你永远不知道下一秒会发生什么。" : "You never know what will happen next.");
+        if (Restore(GetLiveSheets(), IsChinese(code)))
+            RandomCrestModPlugin.Log($"[CrestService] Restored crest localisation ({code}).");
     }
 
     private static bool IsChinese(LanguageCode code)
@@ -291,30 +311,18 @@ internal static class CrestService
             or LanguageCode.ZH_CN or LanguageCode.ZH_SG or LanguageCode.TW;
     }
 
-    private static void InjectLocalisation(string key, string value)
+    private static Dictionary<string, Dictionary<string, string>>? GetLiveSheets()
     {
         try
         {
-            var languageType = typeof(LocalisedString).Assembly.GetType("TeamCherry.Localization.Language");
-            var sheetsField = languageType != null
-                ? AccessTools.Field(languageType, "_currentEntrySheets")
-                : null;
-            if (sheetsField?.GetValue(null) is not Dictionary<string, Dictionary<string, string>> sheets)
-            {
-                return;
-            }
-
-            if (!sheets.TryGetValue(Sheet, out var entries) || entries == null)
-            {
-                entries = new Dictionary<string, string>();
-                sheets[Sheet] = entries;
-            }
-
-            entries[key] = value;
+            // Cache the field descriptor only. The dictionary instance changes on reload.
+            _sheetsField ??= AccessTools.Field(typeof(Language), "_currentEntrySheets");
+            return _sheetsField?.GetValue(null) as Dictionary<string, Dictionary<string, string>>;
         }
         catch (Exception e)
         {
-            RandomCrestModPlugin.LogError("[CrestService] InjectLocalisation failed: " + e);
+            RandomCrestModPlugin.LogError("[CrestService] GetLiveSheets failed: " + e);
+            return null;
         }
     }
 }

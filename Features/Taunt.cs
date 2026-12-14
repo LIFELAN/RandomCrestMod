@@ -81,7 +81,7 @@ internal static class Taunt
     {
         Settle();
 
-        if (!Gate.Taunts)
+        if (!Gate.Taunts || hero == null || Seafarer.BlocksRoll(hero))
         {
             Clear();
             return;

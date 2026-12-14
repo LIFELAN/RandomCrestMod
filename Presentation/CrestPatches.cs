@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection.Emit;
+using TeamCherry.Localization;
 using HarmonyLib;
 
 namespace RandomCrestMod;
@@ -19,21 +23,16 @@ internal static class CrestPatches
         // The HUD / Bind Orb is rebuilt for the new save, so re-acquire the frame overlay.
         HudFrameService.Reset();
 
-        // Drop any taunt roll / Beast crest root we were holding.
-        Taunt.Reset();
-
-        // Drop any pending cursed-bind roll.
-        Bind.Reset();
+        RandomCrestRunner.ResetActions(null);
     }
 
     /// <summary>Scene load / respawn: the HUD and crest roots can be rebuilt here too.</summary>
     [HarmonyPatch(typeof(HeroController), "SceneInit")]
     [HarmonyPostfix]
-    private static void HeroController_SceneInit_Postfix()
+    private static void HeroController_SceneInit_Postfix(HeroController __instance)
     {
         HudFrameService.Reset();
-        Taunt.Reset();
-        Bind.Reset();
+        RandomCrestRunner.ResetActions(__instance);
     }
 
     /// <summary>
@@ -64,4 +63,35 @@ internal static class CrestPatches
             __instance.completionPercentage -= 1f;
         }
     }
+}
+
+/// <summary>Restore our text after the sheets are filled and before the game refreshes the UI.</summary>
+[HarmonyPatch]
+internal static class LocalisationPatches
+{
+    // The game can reload the same language when returning to the menu. DoSwitch performs
+    // both the rebuild and the notifications, so a SwitchLanguage postfix alone is too late.
+    [HarmonyPatch(typeof(Language), "DoSwitch", new[] { typeof(LanguageCode) })]
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> BeforeAssetRefresh(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = new List<CodeInstruction>(instructions);
+        var index = code.FindIndex(op => op.opcode == OpCodes.Ldtoken && Equals(op.operand, typeof(LocalizedAsset)));
+        if (index < 0 || code.FindLastIndex(op => op.opcode == OpCodes.Ldtoken
+                && Equals(op.operand, typeof(LocalizedAsset))) != index)
+        {
+            RandomCrestModPlugin.LogError("[Localisation] Unexpected DoSwitch layout, using post-switch and inventory checks.");
+            return code;
+        }
+
+        // Insert immediately after the type token. The void call leaves the token on
+        // the evaluation stack, preserves branch targets and runs even with zero assets.
+        code.Insert(index + 1, new CodeInstruction(OpCodes.Call,
+            AccessTools.Method(typeof(CrestService), nameof(CrestService.RefreshLocalisation))));
+        return code;
+    }
+
+    [HarmonyPatch(typeof(Language), nameof(Language.SwitchLanguage), new[] { typeof(LanguageCode) })]
+    [HarmonyPostfix]
+    private static void SwitchLanguage_Postfix() => CrestService.RefreshLocalisation();
 }

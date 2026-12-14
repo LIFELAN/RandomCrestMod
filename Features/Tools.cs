@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using GlobalSettings;
 using HarmonyLib;
 using RandomCrestMod.Core;
@@ -19,9 +18,12 @@ internal static class Tools
 {
     internal static void Tick(HeroController? hero)
     {
-        if (!Gate.Tools)
+        if (!Gate.Tools || hero == null || hero.cState == null || hero.cState.dead || hero.cState.hazardDeath
+            || hero.cState.hazardRespawning || hero.cState.transitioning || ToolItemManager.IsCustomToolOverride
+            || ToolPool.IsFishing(hero))
         {
-            ToolBudget.Invalidate();
+            // A rolled rod needs its input binding until the native cast ends.
+            if (!ToolPool.HoldingRandomRod(hero)) ToolPool.ClearSpoof();
             ThrowBarrage.End(hero);
             VoltToggle.Restore();
             return;
@@ -29,12 +31,12 @@ internal static class Tools
 
         ThrowBarrage.Tick(hero);
         VoltToggle.Tick();
-        ToolBudget.Tick();
+        ToolPool.TickSpoof(hero);
     }
 
     internal static void OnSaveLoaded()
     {
-        ToolBudget.Invalidate();
+        ToolPool.Invalidate();
         ThrowBarrage.End(null);
         VoltToggle.OnSaveLoaded();
         ToolPool.EnsureBuilt();
@@ -44,110 +46,120 @@ internal static class Tools
 /// <summary>Builds and answers the pools of red tools and silk skills, and remembers the current spoof.</summary>
 internal static class ToolPool
 {
-    private const string RosaryCannonName = "Rosary Cannon";
     private const string ToggleToolName = "Lightning Rod";
-
-    /// <summary>Quest tools that keep their vanilla behaviour when equipped on the Chaos crest.</summary>
-    private static readonly string[] VanillaEquipTools = { "Extractor" };
-
-    /// <summary>Tools that never count toward the free-throw chance.</summary>
-    private static readonly string[] FreeThrowExcluded = { "Extractor", "Silk Snare" };
+    private static readonly HashSet<string> SharedNames = new(StringComparer.Ordinal);
+    private static readonly AccessTools.FieldRef<HeroController, PlayMakerFSM> ToolFsm =
+        AccessTools.FieldRefAccess<HeroController, PlayMakerFSM>("toolEventTarget");
+    private static int _pickFrame;
+    private static ToolItemManager? _manager;
 
     private static readonly List<ToolItem> RedPool = new();
     private static readonly List<ToolItem> SkillPool = new();
     private static readonly List<ToolItem> ThrowablePool = new();
 
     private static bool _built;
-    private static bool _picking;
+    private static int _pickDepth;
     private static ToolItem? _spoofTool;
     private static AttackToolBinding _spoofBinding;
 
-    internal static ToolItem? RosaryCannon { get; private set; }
-
-    internal static IReadOnlyList<ToolItem> RedTools => RedPool;
-
-    internal static ToolItem? SpoofTool => _spoofTool;
-
     internal static AttackToolBinding SpoofBinding => _spoofBinding;
+    internal static bool IsPicking => _pickDepth > 0;
 
-    /// <summary>True only inside <c>GetWillThrowTool</c>. Reporting code must keep seeing the real tool.</summary>
-    internal static bool IsPicking => _picking;
+    internal static void BeginPick() => _pickDepth++;
+    internal static void EndPick() => _pickDepth = Math.Max(0, _pickDepth - 1);
 
-    internal static void BeginPick() => _picking = true;
+    internal static bool IsFishing(HeroController hero)
+    {
+        var fsm = ToolFsm(hero);
+        return Rules.IsFishingSequence(Seafarer.Fishing(hero.cState),
+            fsm != null && fsm.isActiveAndEnabled ? fsm.ActiveStateName : null);
+    }
 
-    internal static void EndPick() => _picking = false;
+    internal static bool HoldingRandomRod(HeroController? hero)
+    {
+        if (_spoofTool == null || !Rules.IsFishingTool(_spoofTool.name) || hero == null
+            || !Gate.Tools || ToolItemManager.IsCustomToolOverride) return false;
+        var cs = hero.cState;
+        return cs != null && !cs.dead && !cs.hazardDeath && !cs.hazardRespawning
+            && !cs.transitioning && IsFishing(hero);
+    }
+
+    internal static ToolItem? FishingRod(AttackToolBinding binding, bool fishing)
+    {
+        // WasPressed and IsPressed may be queried before the FSM starts on this frame.
+        if (binding != _spoofBinding || _spoofTool == null || (!fishing && _pickFrame != Time.frameCount))
+            return null;
+        return Rules.IsFishingTool(_spoofTool.name) ? _spoofTool : null;
+    }
+
+    internal static void TickSpoof(HeroController hero)
+    {
+        if (_spoofTool == null || ThrowBarrage.Armed || hero.cState.isToolThrowing
+            || Time.frameCount <= _pickFrame + 1) return;
+        var fsm = _spoofTool.Type == ToolItemType.Skill ? hero.silkSpecialFSM : ToolFsm(hero);
+        if (fsm == null || !fsm.isActiveAndEnabled || string.IsNullOrEmpty(fsm.ActiveStateName)
+            || fsm.ActiveStateName is "Idle" or "Cooldown")
+        {
+            ClearSpoof();
+        }
+    }
 
     internal static void EnsureBuilt()
     {
-        if (_built && RedPool.Count > 0)
-        {
-            return;
-        }
-
-        if (ManagerSingleton<ToolItemManager>.UnsafeInstance == null)
-        {
-            return;
-        }
-
+        var manager = ManagerSingleton<ToolItemManager>.UnsafeInstance;
+        if (manager == null || (_built && ReferenceEquals(manager, _manager))) return;
+        _manager = manager;
+        SharedNames.Clear();
         RedPool.Clear();
         SkillPool.Clear();
-        RosaryCannon = null;
-
         foreach (var tool in ToolItemManager.GetAllTools())
         {
-            if (tool == null)
+            if (tool == null) continue;
+            if (tool.Type == ToolItemType.Red)
             {
-                continue;
+                if (Rules.CanRollRed(tool.name, chained: false)) RedPool.Add(tool);
+                if (Rules.IsSharedTool(tool.name)) SharedNames.Add(tool.name);
             }
-
-            switch (tool.Type)
+            else if (tool.Type == ToolItemType.Skill)
             {
-                case ToolItemType.Red:
-                    RedPool.Add(tool);
-                    if (string.Equals(tool.name, RosaryCannonName, StringComparison.Ordinal))
-                    {
-                        RosaryCannon = tool;
-                    }
-
-                    break;
-
-                case ToolItemType.Skill:
-                    SkillPool.Add(tool);
-                    break;
+                SkillPool.Add(tool);
             }
         }
-
-        _built = true;
-        RandomCrestModPlugin.Log($"[RandomTool] pools built: red={RedPool.Count}, skill={SkillPool.Count}.");
+        _built = RedPool.Count > 0;
     }
 
     internal static void Invalidate()
     {
         _built = false;
+        _pickDepth = 0;
+        _manager = null;
+        SharedNames.Clear();
+        RedPool.Clear();
+        SkillPool.Clear();
+        ThrowablePool.Clear();
+        ClearSpoof();
     }
 
-    /// <summary>
-    /// True for a red tool the shared budget owns. Vanilla-equip quest tools (the Extractor) are
-    /// deliberately excluded: vanilla never spends their <c>AmountLeft</c>, so writing it would
-    /// overwrite their real state (and using the tool would drain the shared budget).
-    /// </summary>
-    internal static bool IsRed(ToolItem? tool) =>
-        tool != null && !IsVanillaEquip(tool) && RedPool.Contains(tool);
+    internal static bool UsesSharedCharges(ToolItem? tool) =>
+        tool != null && tool.Type == ToolItemType.Red && Rules.IsSharedTool(tool.name);
 
-    internal static bool IsVanillaEquip(ToolItem? tool)
+    internal static bool IsSharedName(string name)
     {
-        return tool != null && Array.Exists(VanillaEquipTools, name => string.Equals(tool.name, name, StringComparison.OrdinalIgnoreCase));
+        if (!Rules.IsSharedTool(name)) return false;
+        EnsureBuilt();
+        return SharedNames.Contains(name);
     }
 
-    internal static bool IsFreeThrowExcluded(ToolItem tool)
-    {
-        return Array.Exists(FreeThrowExcluded, name => string.Equals(tool.name, name, StringComparison.OrdinalIgnoreCase));
-    }
+    internal static bool IsVanillaEquip(ToolItem? tool) => tool != null && !Rules.IsSharedTool(tool.name);
+
+    internal static bool IsFreeThrowExcluded(ToolItem tool) =>
+        IsVanillaEquip(tool) || tool.name == "Silk Snare";
 
     internal static bool IsSpoofed(ToolItem? tool) => tool != null && ReferenceEquals(tool, _spoofTool);
 
     internal static void SetSpoof(ToolItem tool, AttackToolBinding binding)
     {
+        _pickFrame = Time.frameCount;
         _spoofTool = tool;
         _spoofBinding = binding;
     }
@@ -171,7 +183,7 @@ internal static class ToolPool
             ThrowablePool.Clear();
             foreach (var tool in RedPool)
             {
-                if (HasThrowPrefab(tool))
+                if (Rules.CanRollRed(tool.name, chained: true) && HasThrowPrefab(tool))
                 {
                     ThrowablePool.Add(tool);
                 }
@@ -188,8 +200,6 @@ internal static class ToolPool
         {
             return null;
         }
-
-        ToolBudget.Mirror(pick);
 
         if (pick.name == ToggleToolName)
         {
@@ -223,19 +233,34 @@ internal static class ToolPool
     }
 }
 
-/// <summary>
-/// The shared use budget for every red tool. This is the only writer of the per-tool
-/// <c>AmountLeft</c> values: every change goes through <see cref="SyncAll"/>, so the counter cannot be
-/// half-updated. The game still decrements the tool it threw; <see cref="Consume"/> reconciles that.
-/// </summary>
+/// <summary>Per-save virtual ammo. No writes to the real inventory or tool definitions.</summary>
 internal static class ToolBudget
 {
-    private static readonly Dictionary<ToolItem, ToolItem.ReplenishResources> SavedResources = new();
-    private static FieldInfo? _replenishField;
-    private static int _left;
-    private static bool _initialized;
+    private const string Scope = "io.github.lifelan.randomcrestmod";
+    private const string Key = "SharedUsesV1";
+    internal static int UnlockDepth;
+    internal static int BenchDepth;
 
-    internal static int Left => _left;
+#if INSTALLED_GAME
+    private static bool TemporaryInventory => PlayerData.instance.ToolLiquidsOverride != null;
+#else
+    private static readonly System.Reflection.FieldInfo? OverrideField = AccessTools.Field(typeof(PlayerData), "ToolLiquidsOverride");
+    private static bool TemporaryInventory => OverrideField?.GetValue(PlayerData.instance) != null;
+#endif
+
+    internal static bool Active => Gate.Tools && UnlockDepth == 0 && !ToolItemManager.IsCustomToolOverride
+        && !TemporaryInventory && SceneData.instance?.PersistentInts != null;
+
+    internal static int Left => Rules.RemainingUses(
+        SceneData.instance.PersistentInts.GetValueOrDefault(Scope, Key), Capacity);
+
+    internal static void Store(int count)
+    {
+        SceneData.instance.PersistentInts.SetValue(new PersistentItemData<int>
+        {
+            SceneName = Scope, ID = Key, Value = Math.Max(0, Math.Min(Capacity, count)) + 1,
+        });
+    }
 
     internal static int Capacity => Rules.UsesPerBench(RandomCrestModPlugin.ToolUsesPerBench.Value, PouchLevel);
 
@@ -254,148 +279,15 @@ internal static class ToolBudget
         }
     }
 
-    internal static bool IsOutOfUses(ToolItem? tool) => Gate.Tools && _left <= 0 && ToolPool.IsRed(tool);
+    internal static bool IsOutOfUses(ToolItem? tool) => Active && ToolPool.UsesSharedCharges(tool) && Left == 0;
 
-    /// <summary>Called every frame while the feature is live. Refills once when the feature first becomes live.</summary>
-    internal static void Tick()
-    {
-        if (!_initialized)
-        {
-            _initialized = true;
-            Reset();
-        }
-
-        // Keep the Rosary Cannon linked to the shared usage count (so using tools consumes its charge and
-        // the throw gate agrees). If a manual bench recharge pushed the cannon's own charge above the
-        // pool, adopt it into the pool first (capped at the shared capacity), then mirror the pool back.
-        var cannon = ToolPool.RosaryCannon;
-        if (cannon != null)
-        {
-            var charge = cannon.SavedData.AmountLeft;
-            if (charge > _left)
-            {
-                _left = Math.Min(charge, Capacity);
-            }
-
-            SetAmount(cannon, _left);
-        }
-    }
-
-    internal static void Invalidate()
-    {
-        _initialized = false;
-    }
-
-    /// <summary>Refills the shared budget. Called at every bench rest.</summary>
-    internal static void Reset()
-    {
-        ToolPool.EnsureBuilt();
-        _left = Capacity;
-        SyncAll();
-    }
-
-    /// <summary>Called after a red tool was thrown. Reconciles the game's decrement with the shared budget.</summary>
+    // DidUseAttackTool is the sole charge point. Do not charge again when the native
+    // custom-usage FSM updates its local count (cannon loops, drill and snare).
     internal static void Consume(ToolItem used)
     {
-        if (!Gate.Tools || used.Type != ToolItemType.Red)
-        {
-            return;
-        }
-
-        if (RollFreeThrow())
-        {
-            SyncAll();
-            ToolItemManager.ReportAllBoundAttackToolsUpdated();
-            return;
-        }
-
-        var after = used.SavedData.AmountLeft;
-        _left = Math.Max(0, Math.Min(after, _left - 1));
-
-        SyncAll();
+        if (!Active || !ToolPool.UsesSharedCharges(used)) return;
+        if (!RollFreeThrow()) Store(Left - 1);
         ToolItemManager.ReportAllBoundAttackToolsUpdated();
-    }
-
-    /// <summary>Writes the shared count to every red tool. The only place amounts are written.</summary>
-    internal static void SyncAll()
-    {
-        foreach (var tool in ToolPool.RedTools)
-        {
-            if (ToolPool.IsRed(tool))
-            {
-                SetAmount(tool, _left);
-            }
-        }
-    }
-
-    /// <summary>Gives a picked tool the shared count, so the vanilla empty check agrees with the budget.</summary>
-    internal static void Mirror(ToolItem tool)
-    {
-        if (!ToolPool.IsRed(tool))
-        {
-            return;
-        }
-
-        SetAmount(tool, _left);
-    }
-
-    /// <summary>
-    /// Temporarily clears the replenish cost of red tools so a bench refill is free. Restored by
-    /// <see cref="EndFreeRefill"/>, which the replenish patch also runs from a finalizer.
-    /// </summary>
-    internal static void BeginFreeRefill()
-    {
-        if (!Gate.Tools || SavedResources.Count > 0)
-        {
-            return;
-        }
-
-        ToolPool.EnsureBuilt();
-        _replenishField ??= AccessTools.Field(typeof(ToolItem), "replenishResource");
-        if (_replenishField == null)
-        {
-            return;
-        }
-
-        foreach (var tool in ToolPool.RedTools)
-        {
-            if (ToolPool.IsVanillaEquip(tool))
-            {
-                continue;
-            }
-
-            try
-            {
-                SavedResources[tool] = (ToolItem.ReplenishResources)_replenishField.GetValue(tool);
-                _replenishField.SetValue(tool, ToolItem.ReplenishResources.None);
-            }
-            catch (Exception e)
-            {
-                RandomCrestModPlugin.LogError("[RandomTool] BeginFreeRefill failed: " + e.Message);
-            }
-        }
-    }
-
-    internal static void EndFreeRefill()
-    {
-        if (SavedResources.Count == 0 || _replenishField == null)
-        {
-            return;
-        }
-
-        foreach (var pair in SavedResources)
-        {
-            try
-            {
-                _replenishField.SetValue(pair.Key, pair.Value);
-            }
-            catch (Exception e)
-            {
-                RandomCrestModPlugin.LogError("[RandomTool] EndFreeRefill failed: " + e.Message);
-            }
-        }
-
-        SavedResources.Clear();
     }
 
     private static bool RollFreeThrow()
@@ -451,24 +343,6 @@ internal static class ToolBudget
         }
     }
 
-    private static void SetAmount(ToolItem tool, int amount)
-    {
-        try
-        {
-            var data = tool.SavedData;
-            if (data.AmountLeft == amount)
-            {
-                return;
-            }
-
-            data.AmountLeft = amount;
-            tool.SavedData = data;
-        }
-        catch (Exception e)
-        {
-            RandomCrestModPlugin.LogError("[RandomTool] SetAmount failed: " + e.Message);
-        }
-    }
 }
 
 /// <summary>
@@ -507,7 +381,7 @@ internal static class ThrowBarrage
         try
         {
             // A custom tool override (quests / the dart minigame) owns the throw: never chain it.
-            if (!Gate.Tools || ToolItemManager.IsCustomToolOverride)
+            if (!ToolBudget.Active || ToolPool.IsFishing(hero))
             {
                 return;
             }
@@ -523,7 +397,7 @@ internal static class ThrowBarrage
                 return;
             }
 
-            if (_candidate == null || _candidate.Type != ToolItemType.Red)
+            if (!ToolPool.UsesSharedCharges(_candidate))
             {
                 End(hero);
                 return;
@@ -572,7 +446,7 @@ internal static class ThrowBarrage
 
         var cs = hero != null ? hero.cState : null;
         if (hero == null || cs == null || cs.dead || cs.hazardRespawning || cs.transitioning
-            || ToolBudget.Left <= 0 || !StatueHeld || ToolItemManager.IsCustomToolOverride)
+            || !ToolBudget.Active || ToolBudget.Left <= 0 || !StatueHeld)
         {
             End(hero);
         }

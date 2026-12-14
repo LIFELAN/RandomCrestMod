@@ -13,6 +13,8 @@ internal static class Gate
 
     internal static bool Binds => RandomCrestModPlugin.EnableRandomBind && Crest;
 
+    internal static bool AllowReaperPayout(bool vanilla) => vanilla || Binds;
+
     internal static bool Tools => RandomCrestModPlugin.EnableRandomTools && Crest;
 
     internal static bool Spells => RandomCrestModPlugin.EnableRandomSpells && Crest;

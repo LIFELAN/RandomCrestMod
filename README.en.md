@@ -55,8 +55,9 @@ like vanilla for every other crest.
 | Feature | Behaviour |
 | --- | --- |
 | Random attacks | Every attack uses a random crest's attack moveset. The direction you pressed (normal / up / down / wall / dash / charge slash) is preserved. |
+| Seafarer | Only the base crest can roll. Press attack again while hooked or during the native drop window to follow up. The roll lasts through the sequence. After release or cancellation, the next attack rolls again. |
 | Random bind | Every bind uses a random crest's bind effect. |
-| Random tools | Every thrown tool becomes a random Red tool from the whole game — obtained or not. |
+| Random tools | Red tools can roll even before unlock. The first roll can select Linecaster. Equipped Linecaster and Needle Phial keep their original actions. |
 | Tool barrage | **Requires the Hornet Statuette**: one press throws several times — **+1** throw per Tool Pouch upgrade, **+1** more with Quick Sling; every chained throw re-rolls a fresh random tool. **Without the statuette throws are exactly vanilla** (single; Quick Sling keeps its vanilla double throw). |
 | Random spells | Every cast silk skill becomes one of the six silk skills at random. Every skill except the Cross Stitch has a **3% per collected silk skill** chance to **immediately refund** the silk its cast spent (same spool animation as the Cross Stitch); the Cross Stitch keeps its guaranteed real-parry refund. |
 | Random taunt | Pressing the taunt button (R3 / V) plays a random one of the three vanilla flavours: standard **80%**, Beast crest battle-cry **14%**, or the Shakra Ring toss **6%**. The Beast flavour also switches in the Beast crest's unique taunt visual. |
@@ -64,7 +65,7 @@ like vanilla for every other crest.
 | Cross Stitch | While Chaos is equipped the Cross Stitch counters on its own. The automatic counter's retreat / highlight **always plays**, but it only **lands its follow-up damage 50% of the time**; a miss just recovers after the highlight. A **real parry always lands** and keeps the vanilla spark. Other crests keep the vanilla parry. |
 | Cursed bind | While Chaos is equipped, a random bind has a **5%** chance to become a **refused bind**: it takes **all silk**, and each silk chunk taken pays back **10 rosaries**. Other crests' binds are untouched. |
 | Hornet Statuette | The **multi-throw switch**. Besides the vanilla route (Fixer quest) there are two new ways to get it: (1) a one-time world pickup in **Bellhart**, in the map-seller area by the entrance — taken once and gone forever, not crest-gated; (2) while Chaos is equipped, dealing real damage with a **randomly rolled Needle Phial** awards **1 per use** (multi-hit in one use still counts once; more uses stack up to the game's consumable cap of **20**). A deliberately equipped Needle Phial does **not** award. The statuette can still be consumed for shards — doing so turns multi-throw off. |
-| Tool budget | Tools share a base **16 uses per bench** (configurable), **+25%** per Tool Pouch upgrade, and refill for **free**; every **collected** red tool gives a **+2%** chance (the Curvesickle upgrade adds another **+2%**, capped at 40%) that a throw costs no use. The Snare Setter and the Extractor never count. |
+| Tool budget | Tools share a base **16 uses per bench** (configurable), **+25%** per Tool Pouch upgrade, and refill for **free**; every **collected** red tool gives a **+2%** chance (the Curvesickle upgrade adds another **+2%**, capped at 40%) that a throw costs no use. Linecaster, Snare Setter and Extractor do not count. |
 | Plasmium Phial | When the random tool is the **Plasmium Phial** and the player owns the **Plasmium Gland**, its blue health is raised from **1 to 3** (no cooldown). |
 | Rune Rage | While Chaos is equipped, **Rune Rage** (Silk Bomb) blasts deal **double damage**. |
 | Custom HUD | A custom bind-orb frame, fixed "random" tool / spell HUD icons, and a custom crest spool on the save-selection screen. |
@@ -72,14 +73,17 @@ like vanilla for every other crest.
 
 ### Special tool handling
 
-- **Every red tool is always in the random pool** — there is no exclusion list and no toggle.
+- **Random fishing**. A normal red tool can roll Linecaster on the first throw. The rod stays on the same input through charging, casting and reeling. Finish or cancel to roll again on the next use.
+- **Dedicated fishing**. Equip Linecaster in the red slot for its original icon and controls on every use. Neither route spends shared charges. Automatic throws never roll the rod.
+- Shared uses are saved separately per save slot, starting full on first use. Resting at a bench refills them. Switching crests preserves the remaining count.
+- Other red tools remain in the random pool.
   The **Needle Phial** (`Extractor`) keeps its vanilla behaviour while equipped (it is not swapped
   for a random tool) so its quest can be completed and its own HUD icon is shown; the **Snare
   Setter** (`Silk Snare`) now follows the random rule like every other red tool (it is swapped for a
   random tool while equipped and shows the random HUD icon).
 - `Lightning Rod` (**Voltvessels**) rolls randomly between its thrown **bola** and staked **spear**
   forms on every pick; the player's own form setting is restored afterwards.
-- `Rosary Cannon` is kept **fully charged** and counts as equipped while its custom-usage loop runs,
+- `Rosary Cannon` uses the shared counter and counts as equipped while its custom-usage loop runs,
   so holding the button fires continuously like the vanilla cannon.
 
 ---
@@ -100,9 +104,8 @@ Config file: `BepInEx/config/io.github.lifelan.randomcrestmod.cfg`
 > spells / taunt / Cross Stitch / spell silk refund / Plasmium Phial boost / Rune Rage damage
 > doubling are always on and only apply to the Chaos crest; tool
 > barrage needs the **Hornet Statuette**; the refused bind has a fixed **5%** chance and pays a
-> fixed **10 rosaries per silk chunk**; every red tool is always in the random pool (the Needle Phial keeps its
-> vanilla behaviour while equipped); Voltvessels rolls both of its forms; Rosary Cannon is kept
-> fully charged and fires continuously while held; the custom HUD frame, save spool and random
+> fixed **10 rosaries per silk chunk**; Linecaster can roll on initial throws (equipped Linecaster and Needle Phial
+> retain their native actions); Voltvessels rolls both of its forms; Rosary Cannon uses shared charges and fires continuously while held; the custom HUD frame, save spool and random
 > icons are always on, and the HUD frame offset/scale are fixed too.
 
 ---

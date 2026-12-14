@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.2
+
+- Fixed the Chaos crest showing internal text keys at the bench after returning to the menu and reloading a save. The name and description are now restored before the interface refreshes, even when the language stays the same.
+- Added checks for missing or outdated text and crest fields when loading a save, opening the inventory and during play.
+
+## 0.3.1
+
+- Added Linecaster to initial red tool rolls. A rolled rod keeps its binding through the native fishing sequence and releases it on completion or cancellation.
+- Directly equipped Linecaster keeps its native controls and HUD. Both routes skip shared charges and automatic throws.
+
+## 0.3.0
+
+- Added the base Seafarer moveset. A hook and its optional second attack share one roll. Native follow-up timing and cancels remain in control. Upgraded pips cannot power a random follow-up.
+- Kept fishing out of random picks, chained throws and shared charges. Equipped Linecaster and Needle Phial retain their normal bindings and icons.
+- Stored shared charges separately from red tool inventory. Preserved existing slot assignments when registering Chaos again.
+- Moved bind selection to the Bind FSM and extended the native Shaman checks at water entry and scene gates. Protected sprint, skid and charged transitions during config changes.
+- Updated damage and pickup hooks for the DLC. Reaper payouts no longer temporarily change the equipped crest ID.
+- Local builds use the installed game assembly. CI builds use the locked reference pack.
+
 ## 0.2.6
 
 - Fixed the charge slash (蓄力斩) losing its charge when Hornet crossed a scene transition: the

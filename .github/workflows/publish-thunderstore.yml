@@ -26,7 +26,12 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Test gameplay rules
+        run: dotnet run --project tests/CoreTests -c Release
 
       - name: Restore local tools
         run: dotnet tool restore

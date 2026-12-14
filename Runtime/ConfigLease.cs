@@ -42,6 +42,7 @@ internal static class ConfigLease
     private static float _since;
     private static bool _quiet;
     private static bool _restoring;
+    private static bool _swapping;
 
     internal static ConfigOwner Owner => _owner;
 
@@ -67,7 +68,7 @@ internal static class ConfigLease
     /// </summary>
     internal static bool Acquire(HeroController hero, ConfigOwner owner, HeroController.ConfigGroup group, bool quiet, bool force = false)
     {
-        if (!force && owner < _owner)
+        if (_swapping || _restoring || Seafarer.BlocksRoll(hero) || (!force && owner < _owner))
         {
             return false;
         }
@@ -88,6 +89,7 @@ internal static class ConfigLease
         if (_owner != ConfigOwner.None)
         {
             RandomCrestModPlugin.Log($"[ConfigLease] {_owner} -> {owner} (replacing, quiet={quiet}).");
+            ClearState();
             _quiet = true;
             try
             {
@@ -99,42 +101,45 @@ internal static class ConfigLease
             }
         }
 
+        // SetConfigGroup synchronously enables roots and broadcasts to PlayMaker.
+        // Those callbacks must already see the new identity.
         _quiet = quiet;
+        _swapping = true;
+        _original = original;
+        _owner = owner;
+        _since = Time.time;
+        _spoofCrest = ResolveCrest(group.Config);
         try
         {
             SetConfigGroup(hero, group);
+            if (original != null && original.ActiveRoot != null && original != group)
+            {
+                original.ActiveRoot.SetActive(true);
+            }
+            hero.cState.altAttack = false;
         }
         catch (Exception e)
         {
             RandomCrestModPlugin.LogError("[ConfigLease] swap failed: " + e.Message);
             ClearState();
+            _quiet = true;
             Restore(hero);
             return false;
         }
         finally
         {
+            _swapping = false;
             _quiet = false;
         }
 
-        // The player's own crest objects must stay alive while the random moveset is installed.
-        if (original != null && original.ActiveRoot != null && original != group)
-        {
-            original.ActiveRoot.SetActive(true);
-        }
-
-        hero.cState.altAttack = false;
-
-        _original = original;
-        _owner = owner;
-        _since = Time.time;
-        _spoofCrest = ResolveCrest(group.Config);
         return true;
     }
 
     /// <summary>Gives the config back to the real crest, but only if <paramref name="owner"/> still holds it.</summary>
     internal static void Release(HeroController? hero, ConfigOwner owner)
     {
-        if (_owner != owner)
+        if (_owner != owner || _swapping || _restoring
+            || (hero != null && Seafarer.InFollowUp(hero)))
         {
             return;
         }
@@ -232,19 +237,19 @@ internal static class ConfigLease
             _restoring = false;
         }
 
-        hero.cState.altAttack = false;
+        if (hero.cState != null) hero.cState.altAttack = false;
     }
 
     private static void SetConfigGroup(HeroController hero, HeroController.ConfigGroup group)
     {
         _setConfigGroup ??= AccessTools.Method(typeof(HeroController), "SetConfigGroup");
-        _setConfigGroup?.Invoke(hero, new object?[] { group, null });
+        (_setConfigGroup ?? throw new MissingMethodException("HeroController.SetConfigGroup")).Invoke(hero, new object?[] { group, null });
     }
 
     private static void UpdateConfig(HeroController hero)
     {
         _updateConfig ??= AccessTools.Method(typeof(HeroController), "UpdateConfig");
-        _updateConfig?.Invoke(hero, null);
+        (_updateConfig ?? throw new MissingMethodException("HeroController.UpdateConfig")).Invoke(hero, null);
     }
 
     private static ToolCrest? ResolveCrest(HeroControllerConfig? config)
@@ -262,6 +267,8 @@ internal static class ConfigLease
             if (Matches(Gameplay.ToolmasterCrest, config)) return Gameplay.ToolmasterCrest;
             if (Matches(Gameplay.WitchCrest, config)) return Gameplay.WitchCrest;
             if (Matches(Gameplay.SpellCrest, config)) return Gameplay.SpellCrest;
+            var seafarer = Seafarer.Base;
+            if (Matches(seafarer, config)) return seafarer;
         }
         catch
         {

@@ -691,8 +691,10 @@ dotnet build -c Release
 
 ## 七、其它
 
-- `CrestService.EnsureCreated`：**不要用一次性 `_created` 门禁**——`crestList` 是可变 ScriptableObject，换存档/场景会被重置，必须每帧检查 `GetByName(CrestName) == null` 再补注册。
-- 本地化：`CrestService.EnsureLocalisationCurrent` 按 `Language.CurrentLanguage()` 注入中/英，语言切换会重注入。
+- `CrestService.EnsureCreated` 在读档后、打开纹章列表前立即校验，另外每秒检查一次。纹章实例即使未更换，名称和描述的引用也可能被重置，需要分别检查。
+- 本地化不能只校验语言码。返回菜单时 `Language.DoSwitch` 会重建词表。`Presentation/CrestPatches.cs` 中的 `LocalisationPatches` 在读取完词表、枚举界面资源前调用 `RefreshLocalisation`，即使没有 `LocalizedAsset` 也会在 `ChangedLanguage` 广播前执行。
+- `SwitchLanguage` 的 Postfix 位于广播之后，保留作补充检查。`CrestText.Restore` 直接检查当前 `Tools` 表中两个键的文本，只补写缺失或内容错误的项，不依赖旧词表的缓存。
+- 升级时检查 `DoSwitch` 中的 `ldtoken LocalizedAsset` 是否仍位于表重建和界面刷新之间。回归路径为中文进档、退主菜单、同语言重进、打开长椅纹章列表，然后中英切换并再次读档。
 - 完成度：`CrestPatches.PlayerData_CountGameCompletion_Postfix` 扣掉纷乱贡献的那 1 点；`ALL_CRESTS` 成就不动（纷乱始终解锁，分子分母平衡）。
 - 伊娃（Crest Upgrader）进度：她的 FSM（`weave_10`）用 PlayMaker 动作 `CountCrestUnlockPoints` 统计**所有非隐藏基础纹章的已解锁槽位总数**（阈值 11/12/20/27/32，判断只用 `Current`）。纷乱常解锁 + 6 槽会被计入，`CrestUpgraderPatches` 给该动作加 Postfix 把纷乱自己的贡献扣回（不写死 6，按同一套规则重算）。**不要删这个补丁。**
 - 调试：`DebugLogging` 写死 false；要看日志就把 `RandomCrestModPlugin.DebugLogging` 改成 true 再编译。

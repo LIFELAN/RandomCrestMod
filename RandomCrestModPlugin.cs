@@ -217,34 +217,54 @@ public partial class RandomCrestModPlugin : BaseUnityPlugin
 /// </summary>
 internal sealed class RandomCrestRunner : MonoBehaviour
 {
+    private float _nextRegistration;
+    private bool _running;
+
+    internal static void ResetActions(HeroController? hero, bool keepFishingRod = false)
+    {
+        Attacks.Reset();
+        ConfigLease.Abort(hero);
+        Bind.Reset();
+        Taunt.Reset();
+        if (!keepFishingRod) ToolPool.ClearSpoof();
+        ThrowBarrage.End(hero);
+        ParryClashTrigger.Reset();
+        ParrySilkRefund.Reset();
+        SpellSilkRefund.Tick(null);
+    }
+
     private void Update()
     {
         var hero = HeroController.instance;
-        if (hero == null)
+        var cs = hero != null ? hero.cState : null;
+        var running = cs != null && Gate.Crest && !cs.dead && !cs.hazardDeath
+            && !cs.hazardRespawning && !cs.transitioning && !ToolPool.IsFishing(hero!);
+        if (running)
         {
-            ConfigLease.Abort(null);
+            Attacks.Tick(hero);
+            Bind.Tick(hero);
+            CursedBind.Tick(hero);
+            Taunt.Tick(hero);
         }
-        else
+        else if (_running || ConfigLease.IsHeld)
         {
-            var cs = hero.cState;
-            if (cs.dead || cs.hazardDeath || cs.hazardRespawning || cs.transitioning)
-            {
-                ConfigLease.Abort(hero);
-            }
+            ResetActions(hero, keepFishingRod: ToolPool.HoldingRandomRod(hero));
         }
+        _running = running;
 
-        Attacks.Tick(hero);
-        Bind.Tick(hero);
-        CursedBind.Tick(hero);
-        Taunt.Tick(hero);
         Tools.Tick(hero);
         SpellSilkRefund.Tick(hero);
         LifebloodSyringeService.Tick();
         ParryAutoCounterService.Tick();
         RewardLedger.Tick();
         StatuePickupService.Tick();
-        CrestService.EnsureCreated();
-        CrestService.EnsureUnlocked();
+        // Save-load and inventory hooks register immediately. Retry only for late asset loads.
+        if (Time.unscaledTime >= _nextRegistration)
+        {
+            _nextRegistration = Time.unscaledTime + 1f;
+            CrestService.EnsureCreated();
+            CrestService.EnsureUnlocked();
+        }
     }
 
     private void LateUpdate()

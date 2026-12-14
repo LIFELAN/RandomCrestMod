@@ -26,35 +26,27 @@ internal static class Bind
     private static bool _cancelSent;
     private static PlayMakerFSM? _bindFsm;
 
-    /// <summary>Called from the <c>CanBind</c> postfix: the earliest point where a bind attempt can start.</summary>
-    internal static void OnCanBind(HeroController hero)
+    // Can Bind? caches the crest booleans BEFORE calling HeroController.CanBind.
+    // Sample once, at the first native test, never from an unrelated held input.
+    internal static void OnBindCheck(Fsm fsm)
     {
-        // Every new press re-rolls, even while the previous attempt is still open.
-        if (Gate.Binds && CastWasPressed())
-        {
-            BeginAttempt(hero);
-        }
+        if (_rollFrame == Time.frameCount || !Gate.Binds) return;
+        var hero = HeroController.instance;
+        if (hero == null || Seafarer.BlocksRoll(hero) || !hero.CanBind()) return;
+        if (_bindFsm == null) _bindFsm = ConfigPool.LocateFsm(hero, FsmName);
+        if (_bindFsm != null && ReferenceEquals(_bindFsm.Fsm, fsm)) BeginAttempt(hero);
     }
 
     internal static void Tick(HeroController? hero)
     {
-        if (!RandomCrestModPlugin.EnableRandomBind || hero == null)
+        if (!Gate.Binds || hero == null)
         {
-            if (_attemptActive)
-            {
-                EndAttempt(hero);
-            }
-
+            if (_attemptActive) Reset();
             return;
         }
 
-        var pressed = IsCastHeld();
-        if (Gate.Binds && (CastWasPressed() || (pressed && !_attemptActive)))
-        {
-            BeginAttempt(hero);
-        }
-
-        if (_attemptActive && ((!pressed && !hero.cState.isBinding) || Time.time - _attemptStart > AttemptTimeout))
+        if (_attemptActive && !hero.cState.isBinding
+            && (!IsBindFsmBusy(hero) || Time.time - _attemptStart > AttemptTimeout))
         {
             EndAttempt(hero);
         }
@@ -65,7 +57,18 @@ internal static class Bind
     /// <summary>Drops the attempt state on save load / scene init.</summary>
     internal static void Reset()
     {
+        _attemptActive = _wasBinding = _cancelSent = false;
+        _rollFrame = -1;
+        _bindFsm = null;
         CursedBind.Clear();
+    }
+
+    internal static bool RecognizeShaman(bool vanilla, HeroController hero)
+    {
+        if (vanilla || hero == null || !Gate.Binds || !hero.cState.isBinding) return vanilla;
+        return (ConfigLease.IsOwnedBy(ConfigOwner.Bind)
+                && ReferenceEquals(ConfigLease.SpoofCrest, Gameplay.SpellCrest))
+            || Bind.IsShamanAirBind(hero);
     }
 
     internal static bool IsShamanAirBind(HeroController hero)
@@ -83,7 +86,7 @@ internal static class Bind
 
     private static void BeginAttempt(HeroController hero)
     {
-        // CanBind and the per-frame tick can both see the same press; roll only once per frame.
+        // All crest checks in one attempt must see the same selection.
         if (_rollFrame == Time.frameCount)
         {
             return;
@@ -99,9 +102,8 @@ internal static class Bind
         }
 
         _rollFrame = Time.frameCount;
-        _attemptActive = true;
-        _attemptStart = Time.time;
-        CursedBind.Arm(CursedBind.Roll());
+        _attemptActive = false;
+        CursedBind.Clear();
 
         var group = ConfigPool.PickAny(hero);
         if (group == null)
@@ -114,6 +116,9 @@ internal static class Bind
         var quiet = ConfigPool.IsSprintOrSkid(hero) || IsBindFsmBusy(hero);
         if (ConfigLease.Acquire(hero, ConfigOwner.Bind, group, quiet))
         {
+            _attemptActive = true;
+            _attemptStart = Time.time;
+            CursedBind.Arm(CursedBind.Roll());
             _wasBinding = false;
             _cancelSent = false;
             RandomCrestModPlugin.Log($"Random bind -> '{(group.Config != null ? group.Config.name : "?")}'.");
@@ -169,7 +174,7 @@ internal static class Bind
 
         var sprinting = ConfigPool.IsSprintOrSkid(hero);
         var fsmBusy = IsBindFsmBusy(hero);
-        if (!sprinting && !fsmBusy && _wasBinding && !cs.isBinding && elapsed >= MinHold)
+        if (!sprinting && !fsmBusy && (_wasBinding || !_attemptActive) && !cs.isBinding && elapsed >= MinHold)
         {
             Release(hero);
         }
@@ -186,7 +191,7 @@ internal static class Bind
     {
         try
         {
-            _bindFsm ??= ConfigPool.LocateFsm(hero, FsmName);
+            if (_bindFsm == null) _bindFsm = ConfigPool.LocateFsm(hero, FsmName);
             if (_bindFsm != null && _bindFsm.ActiveStateName != "Idle")
             {
                 _bindFsm.SendEvent("CANCEL");
@@ -206,42 +211,10 @@ internal static class Bind
 
     private static string? BindState(HeroController hero)
     {
-        _bindFsm ??= ConfigPool.LocateFsm(hero, FsmName);
-        return _bindFsm != null ? _bindFsm.ActiveStateName : null;
+        if (_bindFsm == null) _bindFsm = ConfigPool.LocateFsm(hero, FsmName);
+        return _bindFsm != null && _bindFsm.isActiveAndEnabled ? _bindFsm.ActiveStateName : null;
     }
 
-    private static bool IsCastHeld()
-    {
-        try
-        {
-            var handler = InputHandler.UnsafeInstance;
-            if (handler == null)
-            {
-                return false;
-            }
-
-            var cast = handler.inputActions.Cast;
-            return cast.IsPressed || cast.WasPressed;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    /// <summary>True only on the frame the cast button went down, so holding it does not re-roll.</summary>
-    private static bool CastWasPressed()
-    {
-        try
-        {
-            var handler = InputHandler.UnsafeInstance;
-            return handler != null && handler.inputActions.Cast.WasPressed;
-        }
-        catch
-        {
-            return false;
-        }
-    }
 }
 
 /// <summary>
@@ -377,18 +350,6 @@ internal static class CursedBindPatches
     }
 }
 
-/// <summary>Starts the bind attempt as early as the game checks whether a bind is possible.</summary>
-[HarmonyPatch]
-internal static class BindStartPatches
-{
-    [HarmonyPatch(typeof(HeroController), nameof(HeroController.CanBind))]
-    [HarmonyPostfix]
-    private static void CanBind_Postfix(HeroController __instance)
-    {
-        Bind.OnCanBind(__instance);
-    }
-}
-
 /// <summary>Pays rosaries for the silk a refused bind takes (the Bind FSM spends it with the Curse source).</summary>
 [HarmonyPatch]
 internal static class CursedBindRewardPatch
@@ -409,101 +370,59 @@ internal static class CursedBindRewardPatch
     }
 }
 
-/// <summary>
-/// Shaman (Spell) bridge. A random Shaman air bind looks, to the game, like a bind without the Spell
-/// crest: surface water rejects it and the scene gate pushes it back. These hooks make the game accept
-/// the spoofed Shaman crest only in those two places, so every other check stays vanilla.
-/// </summary>
-internal static class ShamanBridge
-{
-    /// <summary>While true, <c>SurfaceWaterRegion</c> takes its Shaman entry path for the trigger.</summary>
-    internal static bool ForceSpellCrestForWater { get; set; }
-
-    /// <summary>True while the spoof reports the Spell (Shaman) crest.</summary>
-    internal static bool SpoofingShaman
-    {
-        get
-        {
-            if (!ConfigLease.IsHeld || ConfigLease.SpoofCrest == null)
-            {
-                return false;
-            }
-
-            try
-            {
-                return ReferenceEquals(ConfigLease.SpoofCrest, Gameplay.SpellCrest);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-    }
-
-    /// <summary>Vanilla <c>IsShamanCrestEquipped</c> plus the spoof. Called from the <c>TryDoTransition</c> transpiler.</summary>
-    internal static bool IsShamanCrestEquippedForTransition(HeroController hero)
-    {
-        if (hero == null)
-        {
-            return false;
-        }
-
-        if (hero.playerData != null && hero.playerData.CurrentCrestID == "Spell")
-        {
-            return true;
-        }
-
-        return SpoofingShaman;
-    }
-}
-
+/// <summary>Extend just the two native tests. No temporary global flag or save mutation,
+/// even when water entry is deferred until the next scene has finished loading.</summary>
 [HarmonyPatch]
 internal static class ShamanWaterPatches
 {
-#pragma warning disable HARMONIZE004
-    [HarmonyPatch(typeof(SurfaceWaterRegion), "OnTriggerEnter2D")]
-    [HarmonyPrefix]
-    private static void OnTriggerEnter2D_Prefix(Collider2D collision)
+#if !INSTALLED_GAME
+#pragma warning disable HARMONIZE001 // This method was introduced after the locked game reference pack.
+#endif
+    [HarmonyPatch(typeof(SurfaceWaterRegion), "DoTriggerEnterFinishedEnterScene")]
+    [HarmonyTranspiler]
+    private static System.Collections.Generic.IEnumerable<CodeInstruction> Water(
+        System.Collections.Generic.IEnumerable<CodeInstruction> instructions)
     {
-        try
+        var spell = AccessTools.PropertyGetter(typeof(Gameplay), nameof(Gameplay.SpellCrest));
+        var equipped = AccessTools.PropertyGetter(typeof(ToolBase), nameof(ToolBase.IsEquipped));
+        var check = AccessTools.Method(typeof(Bind), nameof(Bind.RecognizeShaman));
+        var afterSpell = false;
+        var hits = 0;
+        foreach (var op in instructions)
         {
-            if (collision == null || !RandomCrestModPlugin.EnableRandomBind)
+            yield return op;
+            if (afterSpell && op.Calls(equipped))
             {
-                ShamanBridge.ForceSpellCrestForWater = false;
-                return;
+                hits++;
+                yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_1);
+                yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call, check);
             }
-
-            var hero = collision.GetComponent<HeroController>();
-            ShamanBridge.ForceSpellCrestForWater =
-                hero != null && hero.cState.isBinding && Bind.IsShamanAirBind(hero);
+            afterSpell = op.Calls(spell);
         }
-        catch
-        {
-            ShamanBridge.ForceSpellCrestForWater = false;
-        }
+        if (hits != 1) RandomCrestModPlugin.LogError($"[Bind] unexpected water check count: {hits}");
     }
 
-    [HarmonyPatch(typeof(SurfaceWaterRegion), "OnTriggerEnter2D")]
-    [HarmonyPostfix]
-    private static void OnTriggerEnter2D_Postfix()
-    {
-        ShamanBridge.ForceSpellCrestForWater = false;
-    }
+#if !INSTALLED_GAME
+#pragma warning restore HARMONIZE001
+#endif
 
     [HarmonyPatch(typeof(TransitionPoint), "TryDoTransition")]
     [HarmonyTranspiler]
-    private static System.Collections.Generic.IEnumerable<CodeInstruction> TryDoTransition_Transpiler(
+    private static System.Collections.Generic.IEnumerable<CodeInstruction> Transition(
         System.Collections.Generic.IEnumerable<CodeInstruction> instructions)
     {
         var original = AccessTools.Method(typeof(HeroController), nameof(HeroController.IsShamanCrestEquipped));
-        var replacement = AccessTools.Method(typeof(ShamanBridge), nameof(ShamanBridge.IsShamanCrestEquippedForTransition));
-
-        foreach (var instruction in instructions)
+        var check = AccessTools.Method(typeof(Bind), nameof(Bind.RecognizeShaman));
+        var hero = AccessTools.PropertyGetter(typeof(HeroController), nameof(HeroController.instance));
+        var hits = 0;
+        foreach (var op in instructions)
         {
-            yield return original != null && instruction.Calls(original)
-                ? new CodeInstruction(System.Reflection.Emit.OpCodes.Call, replacement)
-                : instruction;
+            yield return op;
+            if (!op.Calls(original)) continue;
+            hits++;
+            yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call, hero);
+            yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call, check);
         }
+        if (hits != 1) RandomCrestModPlugin.LogError($"[Bind] unexpected transition check count: {hits}");
     }
-#pragma warning restore HARMONIZE004
 }

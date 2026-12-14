@@ -20,9 +20,7 @@ internal static class Attacks
     private const float NailArtMinHold = 0.3f;
     private const float NailArtTimeout = 4f;
     private const float DashGrace = 0.25f;
-    private const float DashMaxHold = 10f;
     private const string DashStartState = "Start Attack";
-    private const string CrestAttacksFsm = "Crest Attacks";
 
     private static int _requestFrame = -1;
     private static AttackDirection _requestDir;
@@ -33,7 +31,17 @@ internal static class Attacks
     private static float _dashLastActive;
     private static PlayMakerFSM? _nailArtsFsm;
 
-    /// <summary>Called from the <c>Attack</c> prefix. The config is applied in <see cref="OnUpdateConfig"/>.</summary>
+    // A native UpdateConfig can broadcast before the attack postfix has applied the roll.
+    internal static bool Requested => _requestFrame == Time.frameCount;
+
+    internal static void Reset()
+    {
+        _requestFrame = -1;
+        _nailArtsFsm = null;
+        _attackQuiet = false;
+        _dashLastActive = 0f;
+    }
+
     internal static void RequestAttack(AttackDirection dir, bool wallSliding)
     {
         _requestFrame = Time.frameCount;
@@ -55,7 +63,7 @@ internal static class Attacks
 
         _requestFrame = -1;
 
-        if (!Gate.Attacks)
+        if (!Gate.Attacks || Seafarer.BlocksRoll(hero))
         {
             return;
         }
@@ -91,7 +99,7 @@ internal static class Attacks
     /// <summary>Called from the <c>CanNailArt</c> postfix when the charge slash is confirmed.</summary>
     internal static void OnNailArtConfirmed(HeroController hero)
     {
-        if (!Gate.Attacks || ConfigLease.IsOwnedBy(ConfigOwner.NailArt))
+        if (!Gate.Attacks || Seafarer.BlocksRoll(hero) || ConfigLease.IsOwnedBy(ConfigOwner.NailArt))
         {
             return;
         }
@@ -129,16 +137,13 @@ internal static class Attacks
         // otherwise make the dash slash inherit the bind's crest: the bind keeps holding the lease through
         // the following sprint, so the crest spoof and the Sprint FSM's branch both still report the bind's
         // crest. Take the lease from it, exactly like a normal attack after a bind already does.
-        var dashStab = owner == ConfigOwner.Dash
-            || (fromDashAttack
-                && !hero.cState.isBinding
-                && (owner == ConfigOwner.None || owner == ConfigOwner.Bind || owner == ConfigOwner.Taunt));
+        var dashStab = fromDashAttack && !hero.cState.isBinding;
         if (!dashStab)
         {
             return;
         }
 
-        if (!Gate.Attacks)
+        if (!Gate.Attacks || Seafarer.BlocksRoll(hero))
         {
             return;
         }
@@ -168,6 +173,10 @@ internal static class Attacks
         {
             return;
         }
+
+        // A sprint, charged or normal hit can hand off to the same native Crest Attacks FSM.
+        // Its Hooked/Drop listeners own the second press and all cancellation choices.
+        if (Seafarer.InFollowUp(hero)) return;
 
         switch (ConfigLease.Owner)
         {
@@ -231,7 +240,7 @@ internal static class Attacks
     private static void TickNailArt(HeroController hero)
     {
         var fsm = GetNailArtsFsm(hero);
-        var state = fsm != null ? fsm.ActiveStateName : null;
+        var state = fsm != null && fsm.isActiveAndEnabled ? fsm.ActiveStateName : null;
         var busy = !string.IsNullOrEmpty(state) && state != "Inactive";
         var elapsed = ConfigLease.HeldFor;
 
@@ -251,7 +260,7 @@ internal static class Attacks
             return;
         }
 
-        if (Time.time - _dashLastActive > DashGrace || ConfigLease.HeldFor > DashMaxHold)
+        if (Time.time - _dashLastActive > DashGrace)
         {
             ConfigLease.Release(hero, ConfigOwner.Dash);
         }
@@ -263,7 +272,7 @@ internal static class Attacks
         // while transitioning, so without this guard the config would be restored and re-acquired each
         // frame (observed as ~100 swallowed "HC CONFIG UPDATED" events per transition).
         var cs = hero.cState;
-        if (!cs.isSprinting || cs.transitioning || !Gate.Attacks)
+        if (!cs.isSprinting || !Gate.Attacks || Seafarer.BlocksRoll(hero))
         {
             return;
         }
@@ -286,7 +295,7 @@ internal static class Attacks
     private static bool IsCrestAttackBusy(HeroController hero)
     {
         var fsm = hero.crestAttacksFSM;
-        var state = fsm != null ? fsm.ActiveStateName : null;
+        var state = fsm != null && fsm.isActiveAndEnabled ? fsm.ActiveStateName : null;
         return !string.IsNullOrEmpty(state) && state != "Idle";
     }
 
@@ -296,6 +305,8 @@ internal static class Attacks
     /// </summary>
     private static void SetDashStabVariables(HeroController hero, HeroController.ConfigGroup group)
     {
+        // SF Antic -> SF Leap -> SF Slash uses its own objects, never a null Dash Stab.
+        if (Seafarer.IsActive) return;
         var fsm = hero.sprintFSM;
         if (fsm == null)
         {
@@ -353,7 +364,7 @@ internal static class Attacks
 
     private static PlayMakerFSM? GetNailArtsFsm(HeroController hero)
     {
-        _nailArtsFsm ??= ConfigPool.LocateFsm(hero, "Nail Arts");
+        if (_nailArtsFsm == null) _nailArtsFsm = ConfigPool.LocateFsm(hero, "Nail Arts");
         return _nailArtsFsm;
     }
 
@@ -369,10 +380,14 @@ internal static class AttackPatches
 {
     [HarmonyPatch(typeof(HeroController), "Attack", new[] { typeof(AttackDirection) })]
     [HarmonyPrefix]
-    private static void Attack_Prefix(HeroController __instance, AttackDirection attackDir)
+    private static bool Attack_Prefix(HeroController __instance, AttackDirection attackDir)
     {
+        if (!Gate.Attacks) return true;
+        // Never turn a queued second press into a second normal slash or a fresh roll.
+        if (Seafarer.InFollowUp(__instance)) return false;
         var cs = __instance.cState;
-        Attacks.RequestAttack(attackDir, cs.wallSliding || cs.wallScrambling);
+        Attacks.RequestAttack(attackDir, attackDir == AttackDirection.normal && (cs.wallSliding || cs.wallScrambling));
+        return true;
     }
 
     [HarmonyPatch(typeof(HeroController), "UpdateConfig")]
