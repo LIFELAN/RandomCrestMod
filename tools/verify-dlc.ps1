@@ -3,7 +3,8 @@
 param(
     [string]$GameFolder,
     [string]$Plugin = "$PSScriptRoot/../bin/Release/netstandard2.1/RandomCrestMod.dll",
-    [string]$Cecil
+    [string]$Cecil,
+    [switch]$Portable
 )
 $ErrorActionPreference = 'Stop'
 if (!$GameFolder) {
@@ -84,6 +85,13 @@ try {
     Test-CallSequence (Get-GameMethod TransitionPoint TryDoTransition) 'callvirt System.Boolean HeroController::IsShamanCrestEquipped\(\)'
     Test-CallSequence (Get-GameMethod HealthManager TakeDamage) 'ldfld System.String PlayerData::CurrentCrestID\nldstr Reaper\ncall System.Boolean System.String::op_Equality'
     Test-CallSequence (Get-GameMethod HeroController SetConfigGroup) 'ldstr HC CONFIG UPDATED\nldc.i4.0 \ncall System.Void FSMUtility::SendEventToGameObject'
+    $eva = Get-GameMethod HutongGames.PlayMaker.Actions.CountCrestUnlockPoints OnEnter
+    Test-CallSequence $eva 'callvirt System.Boolean ToolCrest::get_IsHidden\(\)\nbrtrue'
+    $evaPatch = $mod.GetType('RandomCrestMod.CrestUpgraderPatches')
+    $hooks = $evaPatch.Methods.CustomAttributes.AttributeType.Name
+    if ($hooks -notcontains 'HarmonyTranspiler' -or $hooks -contains 'HarmonyPostfix') {
+        throw 'Eva must skip Chaos during counting without subtracting points afterwards'
+    }
     $language = $modules['TeamCherry.Localization'].GetType('TeamCherry.Localization.Language')
     $switch = $language.Methods.Where({ $_.Name -ceq 'DoSwitch' })[0]
     $anchors = $switch.Body.Instructions.Where({
@@ -92,12 +100,20 @@ try {
     if ($anchors.Count -ne 1) { throw 'Review the asset refresh anchor in Language.DoSwitch' }
     Test-CallSequence $switch '(?s)stsfld [^\n]+::_currentEntrySheets.*ldtoken TeamCherry.Localization.LocalizedAsset\n.*::LocalizeAsset\(\).*ldstr ChangedLanguage'
     if (!$mod.GetType('RandomCrestMod.LocalisationPatches')) { throw 'Missing localisation hooks' }
-    $references = $mod.GetMemberReferences().FullName
-    foreach ($member in 'Gameplay::get_SeafarerV1Crest','HeroControllerStates::lineCasterActive',
-        'HeroControllerStates::isHarpoonDashing','CollectableUIMsg::Spawn\(ICollectableUIMsgItem,UIMsgPopupBaseBase,System.Boolean\)') {
-        if (!($references -match $member)) { throw "Check local DLC build reference $member" }
+    if ($Portable) {
+        # The public reference pack predates the DLC. The CI build resolves these by name.
+        $names = $mod.Types.Methods.Body.Instructions.Where({ $_.OpCode.Code -eq 'Ldstr' }).Operand
+        foreach ($name in 'SeafarerV1Crest','lineCasterActive','isHarpoonDashing','SeafarerTearConsumePip','ToolLiquidsOverride') {
+            if ($names -cnotcontains $name) { throw "Check portable DLC lookup $name" }
+        }
+    } else {
+        $references = $mod.GetMemberReferences().FullName
+        foreach ($member in 'Gameplay::get_SeafarerV1Crest','HeroControllerStates::lineCasterActive',
+            'HeroControllerStates::isHarpoonDashing','CollectableUIMsg::Spawn\(ICollectableUIMsgItem,UIMsgPopupBaseBase,System.Boolean\)') {
+            if (!($references -match $member)) { throw "Check local DLC build reference $member" }
+        }
     }
-    Write-Output "Passed $count attributed hooks, tool binding overload, five IL patterns and DLC build references."
+    Write-Output "Passed $count attributed hooks, tool binding overload, six IL patterns and DLC build checks."
 }
 finally {
     foreach ($module in $modules.Values) { $module.Dispose() }

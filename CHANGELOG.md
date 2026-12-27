@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- Fixed Eva counting six fewer upgrade points on Silksong 1.1.33502. Chaos is now excluded during the count on both the new and previous game versions. Other crests follow the game's own rules. No save changes are needed.
+
 ## 0.3.2
 
 - Fixed the Chaos crest showing internal text keys at the bench after returning to the menu and reloading a save. The name and description are now restored before the interface refreshes, even when the language stays the same.

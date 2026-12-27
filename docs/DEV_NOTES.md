@@ -696,7 +696,7 @@ dotnet build -c Release
 - `SwitchLanguage` 的 Postfix 位于广播之后，保留作补充检查。`CrestText.Restore` 直接检查当前 `Tools` 表中两个键的文本，只补写缺失或内容错误的项，不依赖旧词表的缓存。
 - 升级时检查 `DoSwitch` 中的 `ldtoken LocalizedAsset` 是否仍位于表重建和界面刷新之间。回归路径为中文进档、退主菜单、同语言重进、打开长椅纹章列表，然后中英切换并再次读档。
 - 完成度：`CrestPatches.PlayerData_CountGameCompletion_Postfix` 扣掉纷乱贡献的那 1 点；`ALL_CRESTS` 成就不动（纷乱始终解锁，分子分母平衡）。
-- 伊娃（Crest Upgrader）进度：她的 FSM（`weave_10`）用 PlayMaker 动作 `CountCrestUnlockPoints` 统计**所有非隐藏基础纹章的已解锁槽位总数**（阈值 11/12/20/27/32，判断只用 `Current`）。纷乱常解锁 + 6 槽会被计入，`CrestUpgraderPatches` 给该动作加 Postfix 把纷乱自己的贡献扣回（不写死 6，按同一套规则重算）。**不要删这个补丁。**
+- 伊娃（Crest Upgrader）的 `weave_10` 对话用 `CountCrestUnlockPoints.OnEnter` 统计槽位。旧版会计入纷乱的 6 槽，1.1.33502 会先按猎手克隆继承的 `ExcludeUpgradePoints` 跳过纷乱。自 0.3.3 起，`CrestUpgraderPatches` 仅在该动作内部把纷乱视为隐藏，当前点数和最大点数都由原版计算。不要再事后减点，也不要修改纹章本身的可见性。更新时检查该动作里仍有一处 `ToolCrest.IsHidden` 判断。
 - 调试：`DebugLogging` 写死 false；要看日志就把 `RandomCrestModPlugin.DebugLogging` 改成 true 再编译。
 
 ## 八、历史坑（不要重犯）

@@ -1,71 +1,34 @@
+using System.Collections.Generic;
+using System.Reflection.Emit;
 using HarmonyLib;
 using HutongGames.PlayMaker.Actions;
 
 namespace RandomCrestMod;
 
-/// <summary>
-/// The crest upgrader (伊娃 / Eva) measures the player's progress with the PlayMaker action
-/// <see cref="CountCrestUnlockPoints"/>, which sums the slots of every non-hidden, base-version
-/// crest. The mod crest is always unlocked with all slots open, so it would hand the player free
-/// "crest points" and trigger every upgrader stage early.
-///
-/// This postfix removes exactly the mod crest's own contribution - recomputed with the same rules
-/// the vanilla action uses - and leaves everything else untouched.
-/// </summary>
+/// <summary>Exclude Chaos only while Eva counts upgrade points. Both game versions
+/// skip hidden crests, but 1.1.33502 can already skip the Hunter clone before that
+/// check. Subtracting its slots afterwards would then remove six real points.</summary>
 [HarmonyPatch(typeof(CountCrestUnlockPoints), nameof(CountCrestUnlockPoints.OnEnter))]
 internal static class CrestUpgraderPatches
 {
-    [HarmonyPostfix]
-    private static void CountCrestUnlockPoints_Postfix(CountCrestUnlockPoints __instance)
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
-        // Only touch the list the action actually used, so we never subtract something it did not add.
-        if (__instance.CrestList?.Value is not ToolCrestList list)
+        var hidden = AccessTools.PropertyGetter(typeof(ToolCrest), nameof(ToolCrest.IsHidden));
+        var skip = AccessTools.Method(typeof(CrestService), nameof(CrestService.SkipForEva));
+        var hits = 0;
+        foreach (var op in instructions)
         {
-            return;
-        }
-
-        var crest = list.GetByName(CrestService.CrestName);
-        if (crest == null)
-        {
-            return;
-        }
-
-        // Mirror the exact filters of CountCrestUnlockPoints.OnEnter.
-        if (crest.IsHidden || !crest.IsBaseVersion || crest.IsUpgradedVersionUnlocked)
-        {
-            return;
-        }
-
-        var slots = crest.Slots;
-        if (slots == null)
-        {
-            return;
-        }
-
-        if (__instance.StoreMaxPoints != null)
-        {
-            __instance.StoreMaxPoints.Value -= slots.Length;
-        }
-
-        if (!crest.IsUnlocked || __instance.StoreCurrentPoints == null)
-        {
-            return;
-        }
-
-        var data = PlayerData.HasInstance
-            ? PlayerData.instance.ToolEquips.GetData(CrestService.CrestName)
-            : default;
-
-        var unlocked = 0;
-        for (var i = 0; i < slots.Length; i++)
-        {
-            if (!slots[i].IsLocked ||
-                (data.Slots != null && i < data.Slots.Count && data.Slots[i].IsUnlocked))
+            if (op.Calls(hidden))
             {
-                unlocked++;
+                // The static helper consumes the same crest and returns the same bool type.
+                // Keep the instruction's labels and exception blocks intact.
+                op.opcode = OpCodes.Call;
+                op.operand = skip;
+                hits++;
             }
+            yield return op;
         }
-
-        __instance.StoreCurrentPoints.Value -= unlocked;
+        if (hits != 1) RandomCrestModPlugin.LogError($"[Eva] unexpected IsHidden check count: {hits}");
     }
 }

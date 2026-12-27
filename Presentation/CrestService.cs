@@ -87,6 +87,9 @@ internal static class CrestService
         return ToolItemManager.GetCrestByName(CrestName);
     }
 
+    // Used only by CountCrestUnlockPoints. Never hide Chaos from the bench or inventory.
+    internal static bool SkipForEva(ToolCrest crest) => crest.IsHidden || crest.name == CrestName;
+
     /// <summary>
     /// Creates/registers the crest whenever it is missing. The crest list is a mutable
     /// ScriptableObject that the game resets when switching saves/scenes, so this is deliberately
